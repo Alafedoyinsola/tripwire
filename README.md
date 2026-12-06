@@ -2,6 +2,8 @@
 
 **A Bittensor subnet that flags scam domains before any blocklist does.**
 
+**▶ Demo video (2½ min): https://youtu.be/Fvx09YTVo9g**
+
 Scam domains are registered and used within hours. Public blocklists usually
 catch them hours or days later, after victims have already clicked. Tripwire
 pays miners to close that gap. Every round, validators pick brand-new domains
