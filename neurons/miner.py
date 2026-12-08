@@ -39,6 +39,21 @@ def predict_batch(tasks: List[Dict[str, str]]) -> Dict[str, float]:
     return {t["id"]: model.predict(t["domain"]) for t in tasks}
 
 
+def _researcher(domain: str) -> float:
+    """Mock-only stand-in for a miner whose own research beats the public model:
+    it has studied which brand + lure-word combinations the (simulated) scammers
+    use. Its probabilities are rough guesses, not fitted to the answers."""
+    from tripwire import sim_world as w
+    name = domain.rsplit(".", 1)[0]
+    brand = any(b in name for b in w._BRANDS + w._TYPOS)
+    lure = any(k in name for k in w._SCAM_KW)
+    if brand and lure:
+        return 0.7
+    if brand:
+        return 0.5
+    return 0.08
+
+
 def make_handler(auth, strategy: str):
     class Handler(BaseHTTPRequestHandler):
         server_version = "tripwire-miner/0.1"
@@ -73,6 +88,8 @@ def make_handler(auth, strategy: str):
                 preds = predict_batch(req["tasks"])
             elif strategy == "constant":  # mock-only: a lazy miner, for demos
                 preds = {t["id"]: 0.2 for t in req["tasks"]}
+            elif strategy == "researcher":  # mock-only: knows the scam patterns better
+                preds = {t["id"]: _researcher(t["domain"]) for t in req["tasks"]}
             else:
                 preds = {}
             self._send(200, protocol.build_response(req["round_id"], preds))
@@ -107,7 +124,7 @@ def main() -> None:
     ap.add_argument("--wallet.path", dest="wallet_path", default=None, help="wallet folder (default ~/.bittensor/wallets)")
     ap.add_argument("--mock", action="store_true", help="local testing: no chain, localhost only")
     ap.add_argument("--hotkey", default="mock-miner", help="mock mode: this miner's name")
-    ap.add_argument("--strategy", default="reference", choices=["reference", "constant"],
+    ap.add_argument("--strategy", default="reference", choices=["reference", "constant", "researcher"],
                     help="mock mode only: 'constant' simulates a lazy miner")
     args = ap.parse_args()
 

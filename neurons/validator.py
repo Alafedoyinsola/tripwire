@@ -64,6 +64,7 @@ def print_weights(core: ValidatorCore, miners: List[MinerEndpoint]) -> Dict[str,
 
 
 def run_mock(args) -> None:
+    from tripwire import model as reference_model
     from tripwire.sim_world import World
 
     world = World(seed=args.seed)
@@ -82,6 +83,7 @@ def run_mock(args) -> None:
         sign=auth.sign,
         clock=lambda: world.now,
         config=ValidatorConfig(tasks_per_round=args.tasks, query_timeout=5.0, window_days=60),
+        benchmark=reference_model.predict,  # same rule as live: beat the public model
     )
     for r in range(args.rounds):
         n = core.run_round(miners)
@@ -101,6 +103,7 @@ def run_mock(args) -> None:
 
 def run_live(args) -> None:
     import bittensor as bt
+    from tripwire import model as reference_model
     from tripwire.task_source import CertTransparencySource, FileSource, NewlyRegisteredSource
 
     wallet = bt.Wallet(name=args.wallet_name, hotkey=args.wallet_hotkey,
@@ -135,6 +138,8 @@ def run_live(args) -> None:
         sign=auth.sign,
         config=ValidatorConfig(tasks_per_round=args.tasks),
         state=State.load(state_path),
+        # Miners are paid only for beating the free public reference model.
+        benchmark=reference_model.predict,
     )
 
     # Miners running on this same machine: reach them on localhost instead of
@@ -165,11 +170,16 @@ def run_live(args) -> None:
                 weights = print_weights(core, miners)
                 uid_of = {m.hotkey: m.uid for m in miners}
                 by_uid = {uid_of[h]: w for h, w in weights.items() if w > 0 and h in uid_of}
-                if by_uid:
-                    # bt.set_weights normalises, quantises and uses the subnet's
-                    # commit-reveal setting automatically (blocks weight copying).
-                    bt.set_weights(args.netuid, by_uid, wallet=wallet, network=args.network)
-                    print(f"set weights on {len(by_uid)} uids")
+                if not by_uid:
+                    # Nobody beat the public model (or nothing has resolved yet):
+                    # pay no miner. Weight the burn uid instead of setting nothing,
+                    # which would leave older weights standing.
+                    by_uid = {args.burn_uid: 1.0}
+                    print(f"no miner beat the public model; weight goes to burn uid {args.burn_uid}")
+                # bt.set_weights normalises, quantises and uses the subnet's
+                # commit-reveal setting automatically (blocks weight copying).
+                bt.set_weights(args.netuid, by_uid, wallet=wallet, network=args.network)
+                print(f"set weights on {len(by_uid)} uids")
                 last_weights = time.time()
         except KeyboardInterrupt:
             raise
@@ -188,9 +198,12 @@ def main() -> None:
     ap.add_argument("--wallet.name", dest="wallet_name", default="default")
     ap.add_argument("--wallet.hotkey", dest="wallet_hotkey", default="default")
     ap.add_argument("--wallet.path", dest="wallet_path", default=None, help="wallet folder (default ~/.bittensor/wallets)")
-    ap.add_argument("--tasks", type=int, default=40, help="domains per round")
+    ap.add_argument("--tasks", type=int, default=250,
+                    help="domains per round; 250 every 5 min covers the whole daily list")
     ap.add_argument("--round-seconds", type=float, default=300)
     ap.add_argument("--weight-interval", type=float, default=3600)
+    ap.add_argument("--burn-uid", type=int, default=0,
+                    help="uid weighted when no miner beats the public model (the subnet owner's)")
     ap.add_argument("--feed-interval", type=float, default=900)
     ap.add_argument("--state-dir", default="validator_state")
     ap.add_argument("--source", choices=["nrd", "ct"], default="nrd",

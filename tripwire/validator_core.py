@@ -18,7 +18,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import protocol
 from .ground_truth import Oracle
-from .scoring import WeightConfig, WeightResult, compute_weights
+from .scoring import WeightConfig, WeightResult, compute_weights, recalibrate_benchmark
 
 
 @dataclass
@@ -37,6 +37,7 @@ class State:
     predictions: Dict[str, Dict[str, float]] = field(default_factory=dict)  # hotkey -> {domain: p}
     asked: Dict[str, List[str]] = field(default_factory=dict)         # hotkey -> [domain]
     labels: Dict[str, int] = field(default_factory=dict)              # domain -> 0/1
+    benchmark: Dict[str, float] = field(default_factory=dict)         # domain -> public model's p
 
     def save(self, path: str) -> None:
         tmp = path + ".tmp"
@@ -59,6 +60,7 @@ class State:
         for d in old:
             self.intake.pop(d, None)
             self.labels.pop(d, None)
+            self.benchmark.pop(d, None)
         for h in list(self.predictions):
             self.predictions[h] = {d: p for d, p in self.predictions[h].items() if d not in old}
         for h in list(self.asked):
@@ -86,7 +88,7 @@ def query_miner(
 
 @dataclass
 class ValidatorConfig:
-    tasks_per_round: int = 40
+    tasks_per_round: int = 250   # x 288 five-minute rounds ~ the whole daily list (~70k)
     query_timeout: float = 12.0
     window_days: float = 14.0
     weight_config: WeightConfig = field(default_factory=WeightConfig)
@@ -104,7 +106,11 @@ class ValidatorCore:
         config: Optional[ValidatorConfig] = None,
         state: Optional[State] = None,
         log: Callable[[str], None] = print,
+        benchmark: Optional[Callable[[str], float]] = None,
     ):
+        """``benchmark``: the forecast miners must beat, recorded per task at
+        intake. Live validators pass the public reference model
+        (``tripwire.model.predict``); None scores against the base rate."""
         self.oracle = oracle
         self.fresh_domains = fresh_domains
         self.refresh_feeds = refresh_feeds
@@ -113,12 +119,15 @@ class ValidatorCore:
         self.cfg = config or ValidatorConfig()
         self.state = state or State()
         self.log = log
+        self.benchmark = benchmark
         self.filtered_total = 0
 
     def run_round(self, miners: List[MinerEndpoint]) -> int:
         """Take in fresh domains, ask every miner about them, store answers."""
         now = self.clock()
-        candidates = [d for d in self.fresh_domains(self.cfg.tasks_per_round * 2)
+        # Take exactly one round's worth: anything taken and not asked would be
+        # lost from the day's list. Already-listed ones are dropped below.
+        candidates = [d for d in self.fresh_domains(self.cfg.tasks_per_round)
                       if d not in self.state.intake]
         self.refresh_feeds(self.oracle)
         fresh = [d for d in candidates if not self.oracle.listed_now(d, now)]
@@ -134,6 +143,8 @@ class ValidatorCore:
         tasks = [{"id": i, "domain": d} for i, d in ids.items()]
         for d in domains:
             self.state.intake[d] = now
+            if self.benchmark is not None:
+                self.state.benchmark[d] = self.benchmark(d)
 
         with ThreadPoolExecutor(max_workers=min(32, len(miners))) as pool:
             futures = {
@@ -167,4 +178,9 @@ class ValidatorCore:
         asked = {h: v for h, v in self.state.asked.items() if h in hotkeys}
         preds = {h: self.state.predictions.get(h, {}) for h in asked}
         priority = {m.hotkey: m.registered_block for m in miners}
-        return compute_weights(preds, asked, self.state.labels, self.cfg.weight_config, priority)
+        bench = None
+        if self.state.benchmark:
+            # Keep the public model's calibration current before scoring against it.
+            bench = recalibrate_benchmark(self.state.benchmark, self.state.labels)
+        return compute_weights(preds, asked, self.state.labels, self.cfg.weight_config, priority,
+                               benchmark=bench)

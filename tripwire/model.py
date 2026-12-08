@@ -36,10 +36,23 @@ def _sigmoid(z: float) -> float:
     return e / (1.0 + e)
 
 
-def predict(domain: str) -> float:
+# Platt calibration fitted on real outcomes (sim/calibrate_reference.py):
+# p = sigmoid(A * raw_logit + B). Without it the hand weights say ~4% for a
+# typical new domain, while only ~0.1% of new domains really get listed.
+# Fitted on WhoisDS lists of 2026-11-23, 2026-11-24, 2026-11-25; tested on 2026-11-27, 2026-11-28.
+CALIBRATION_A = 0.8260
+CALIBRATION_B = -5.3266
+
+
+def raw_logit(domain: str) -> float:
+    """The uncalibrated score: hand-weighted sum of lexical features."""
     f = extract(domain)
     z = WEIGHTS["bias"]
     for name, w in WEIGHTS.items():
         if name != "bias":
             z += w * f.get(name, 0.0)
-    return _sigmoid(z)
+    return z
+
+
+def predict(domain: str) -> float:
+    return _sigmoid(CALIBRATION_A * raw_logit(domain) + CALIBRATION_B)

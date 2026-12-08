@@ -1,0 +1,67 @@
+{
+ "days": 5,
+ "domains": 349197,
+ "base_rate_any": 0.0008075670753185165,
+ "base_rate_2plus": 0.0,
+ "reference_auc_any": 0.6820095792397161,
+ "reference_bss_any": -22.063073956187417,
+ "reference_precision_top100_any": 0.0,
+ "reference_precision_top1000_any": 0.002,
+ "rows": [
+  {
+   "day": "2026-11-28",
+   "domains": 69824,
+   "listed_any": 67,
+   "listed_2plus": 0,
+   "per_feed": {
+    "openphish": 0,
+    "cert_pl": 65,
+    "phishing_database": 2
+   }
+  },
+  {
+   "day": "2026-11-27",
+   "domains": 69761,
+   "listed_any": 85,
+   "listed_2plus": 0,
+   "per_feed": {
+    "openphish": 0,
+    "cert_pl": 82,
+    "phishing_database": 3
+   }
+  },
+  {
+   "day": "2026-11-25",
+   "domains": 69823,
+   "listed_any": 49,
+   "listed_2plus": 0,
+   "per_feed": {
+    "openphish": 0,
+    "cert_pl": 45,
+    "phishing_database": 4
+   }
+  },
+  {
+   "day": "2026-11-24",
+   "domains": 70000,
+   "listed_any": 42,
+   "listed_2plus": 0,
+   "per_feed": {
+    "openphish": 0,
+    "cert_pl": 22,
+    "phishing_database": 20
+   }
+  },
+  {
+   "day": "2026-11-23",
+   "domains": 69789,
+   "listed_any": 39,
+   "listed_2plus": 0,
+   "per_feed": {
+    "openphish": 0,
+    "cert_pl": 33,
+    "phishing_database": 6
+   }
+  }
+ ]
+}

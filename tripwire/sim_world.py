@@ -6,7 +6,8 @@ internet. Time is virtual: one call to ``advance`` moves the clock forward.
 
 What it models (all knobs on ``WorldConfig``):
 
-* A stream of fresh domains, ~20% scams. Most scams look scammy (brand +
+* A stream of fresh domains: by default ~20% scams (the quick demo world);
+  ``WorldConfig.realistic()`` matches measured reality, ~0.1% listed. Most scams look scammy (brand +
   keyword + cheap TLD, like ``inv2moongate.online``); some are *stealthy* and
   look like ordinary small-business names.
 * Every domain has a hidden ``infra_risk`` signal (think WHOIS age, hosting,
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .ground_truth import HOUR, Oracle
 
@@ -57,6 +58,17 @@ class WorldConfig:
     max_delay_h: float = 120.0
     removed_after_h: float = 6.0        # mistaken listings are removed on review
     signal_strength: float = 1.6        # separation of infra_risk between classes
+    feeds: Sequence[str] = FEEDS        # feeds that exist in this world
+    feeds_per_scam: Sequence[int] = (1, 2, 2, 3)  # how many feeds list a caught scam
+
+    @classmethod
+    def realistic(cls) -> "WorldConfig":
+        """Matches what sim/backtest_real.py measured on real new domains:
+        ~0.1% get listed within a week, two feeds that matter (OpenPhish's
+        free feed lists almost none), and no new domain on both of them."""
+        return cls(scam_rate=0.003, catch_rate=0.35, false_listing_rate=0.0001,
+                   prelisted_fraction=0.10, feeds=("cert_pl", "phishing_database"),
+                   feeds_per_scam=(1,))
 
 
 @dataclass
@@ -75,12 +87,14 @@ class World:
         self.cfg = config or WorldConfig()
         self.now = start
         self.domains: Dict[str, Domain] = {}
+        self.listed: Dict[str, Domain] = {}  # only domains that ever get a listing
 
     # -- generating domains -------------------------------------------------
 
     def _benign_name(self) -> str:
         r = self.rng
-        words = r.sample(_BENIGN_WORDS, 2)
+        # 2 or 3 words, so there are enough distinct names for a large world
+        words = r.sample(_BENIGN_WORDS, r.choice((2, 3)))
         sep = r.choice(("", "", "-"))
         name = sep.join(words)
         if r.random() < 0.15:
@@ -117,15 +131,17 @@ class World:
 
         prelisted = is_scam and r.random() < c.prelisted_fraction
         if is_scam and (prelisted or r.random() < c.catch_rate):
-            n_feeds = r.choice((1, 2, 2, 3))
+            n_feeds = r.choice(tuple(c.feeds_per_scam))
             base = self.now - r.uniform(1, 24) * HOUR if prelisted else \
                 self.now + r.uniform(c.min_delay_h, c.max_delay_h) * HOUR
-            for feed in r.sample(FEEDS, n_feeds):
+            for feed in r.sample(list(c.feeds), n_feeds):
                 d.listings[feed] = (base + r.uniform(0, 12) * HOUR, None)
         elif not is_scam and r.random() < c.false_listing_rate:
             t = self.now + r.uniform(c.min_delay_h, c.max_delay_h) * HOUR
-            d.listings[r.choice(FEEDS)] = (t, t + c.removed_after_h * HOUR)
+            d.listings[r.choice(tuple(c.feeds))] = (t, t + c.removed_after_h * HOUR)
         self.domains[name] = d
+        if d.listings:
+            self.listed[name] = d
         return d
 
     def fresh_domains(self, n: int) -> List[str]:
@@ -137,17 +153,18 @@ class World:
         """An attacker gets ``domain`` onto one feed until review removes it."""
         d = self.domains[domain]
         d.listings.setdefault(feed, (self.now + HOUR, self.now + (1 + duration_h) * HOUR))
+        self.listed[domain] = d
 
     def feed_snapshot(self, feed: str) -> List[str]:
         out = []
-        for d in self.domains.values():
+        for d in self.listed.values():
             lst = d.listings.get(feed)
             if lst and lst[0] <= self.now and (lst[1] is None or self.now < lst[1]):
                 out.append(d.name)
         return out
 
     def refresh_oracle(self, oracle: Oracle) -> None:
-        for feed in FEEDS:
+        for feed in self.cfg.feeds:
             oracle.record(feed, self.feed_snapshot(feed), self.now)
 
     def listed_anywhere_now(self, domain: str) -> bool:

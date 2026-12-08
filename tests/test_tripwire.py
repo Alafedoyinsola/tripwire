@@ -16,6 +16,7 @@ from tripwire.ground_truth import HOUR, Oracle  # noqa: E402
 from tripwire.model import predict  # noqa: E402
 from tripwire.scoring import (  # noqa: E402
     WeightConfig, brier_skill, compute_weights, duplicate_clusters, expected_brier,
+    recalibrate_benchmark,
 )
 
 
@@ -146,13 +147,80 @@ class Features(unittest.TestCase):
         self.assertIsNone(registered_domain("10.0.0.1"))
         self.assertIsNone(registered_domain("bad_domain!.com"))
 
+    def test_registered_domain_public_suffix_list(self):
+        # Shared suffixes are never treated as a domain someone registered.
+        for suffix in ("com.br", "edu.pk", "uk.com", "desa.id", "co.tz"):
+            self.assertIsNone(registered_domain(suffix))
+        self.assertEqual(registered_domain("shop.contabil.com.br"), "contabil.com.br")
+        self.assertEqual(registered_domain("x.uk.com"), "x.uk.com")
+        self.assertEqual(registered_domain("phish.github.io"), "phish.github.io")
+        self.assertEqual(registered_domain("x.y.ck"), "x.y.ck")      # wildcard rule *.ck
+        self.assertEqual(registered_domain("foo.www.ck"), "www.ck")  # exception rule !www.ck
+
+    def test_rare_scams_do_not_merge_independent_miners(self):
+        # At a ~0.1% scam rate every honest answer is tiny; two independent
+        # models must still not look like copies, while a real copy must.
+        import random
+        rng = random.Random(3)
+        tasks = [f"t{i}" for i in range(3000)]
+        a = {t: rng.uniform(0.0002, 0.004) for t in tasks}
+        b = {t: rng.uniform(0.0002, 0.004) for t in tasks}
+        copy = dict(a)
+        groups = duplicate_clusters({"a": a, "b": b, "copy": copy})
+        self.assertIn(["a", "copy"], groups)
+        self.assertIn(["b"], groups)
+
+    def test_benchmark_pays_only_for_improvement(self):
+        # Skill is measured against the public model's forecast: copying it,
+        # or staying silent, is worth exactly zero; adding signal is worth more.
+        import random
+        rng = random.Random(11)
+        tasks = [f"t{i}" for i in range(20000)]
+        truth = {t: (0.3 if rng.random() < 0.01 else 0.0005) for t in tasks}
+        labels = {t: int(rng.random() < q) for t, q in truth.items()}
+        public = {t: (0.02 if q > 0.01 else 0.0008) for t, q in truth.items()}  # blurry
+        copy = brier_skill(public, labels, tasks, 0.003, benchmark=public)
+        silent = brier_skill({}, labels, tasks, 0.003, benchmark=public)
+        better = brier_skill(truth, labels, tasks, 0.003, benchmark=public)
+        self.assertAlmostEqual(copy.skill, 0.0, places=12)
+        self.assertAlmostEqual(silent.skill, 0.0, places=12)
+        self.assertGreater(better.skill, 0.0)
+
+    def test_stale_benchmark_is_recalibrated(self):
+        # If the public model's probabilities drift (here: 100x too low), a
+        # miner answering the plain base rate would "beat" it without knowing
+        # anything. Recalibrating on resolved history removes that free win.
+        rng = random.Random(5)
+        tasks = [f"t{i}" for i in range(6000)]
+        truth = {t: (0.4 if rng.random() < 0.15 else 0.05) for t in tasks}
+        labels = {t: int(rng.random() < q) for t, q in truth.items()}
+        stale = {t: q / 100 for t, q in truth.items()}
+        fixed = recalibrate_benchmark(stale, labels)
+        base = sum(labels.values()) / len(labels)
+        self.assertAlmostEqual(sum(fixed.values()) / len(fixed), base, places=2)
+        lazy = {t: base for t in tasks}
+        self.assertGreater(brier_skill(lazy, labels, tasks, base, benchmark=stale).skill, 0.05)
+        self.assertLessEqual(brier_skill(lazy, labels, tasks, base, benchmark=fixed).skill, 0.0)
+
+    def test_shrinkage_counts_scams_not_tasks(self):
+        # 5,000 tasks but only 2 scams is still thin evidence.
+        labels = {f"t{i}": 0 for i in range(5000)}
+        labels["t0"] = labels["t1"] = 1
+        preds = {t: (0.9 if y else 0.0002) for t, y in labels.items()}
+        s = brier_skill(preds, labels, list(labels), base_rate=2 / 5000)
+        self.assertEqual(s.n_positive, 2)
+        self.assertLess(s.shrunk_skill, 0.2 * s.skill + 1e-9)
+
     def test_the_email_that_started_it_looks_scammy(self):
         f = extract("inv2moongate.online")
         self.assertEqual(f["brand_hit"], 1.0)
         self.assertEqual(f["suspicious_tld"], 1.0)
-        self.assertGreater(predict("inv2moongate.online"), 0.7)
-        self.assertLess(predict("moongate.one"), 0.05)
-        self.assertLess(predict("bluegarden.com"), 0.1)
+        # Calibrated to real outcomes (~0.1% of new domains get listed), so the
+        # signal is relative: far above the base rate and a normal name.
+        scam, normal = predict("inv2moongate.online"), predict("bluegarden.com")
+        self.assertGreater(scam, 10 * 0.0012)
+        self.assertGreater(scam, 20 * normal)
+        self.assertLess(predict("moongate.one"), 0.001)  # the real company
 
 
 if __name__ == "__main__":

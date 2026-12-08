@@ -8,22 +8,64 @@ details, page content, screenshots, threat-intel APIs, their own models.
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
-from typing import Dict, Optional
-
-# Second-level suffixes where the registrable domain has three labels.
-_MULTI_SUFFIXES = {
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
-    "co.jp", "co.kr", "co.in", "com.br", "com.cn", "com.mx", "co.za",
-    "com.tr", "com.sg", "com.ng", "co.nz", "com.ar",
-}
+from typing import Dict, List, Optional, Set, Tuple
 
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
+# The Public Suffix List (publicsuffix.org, MPL-2.0), shipped in
+# tripwire/data/, so "shop.com.br", "x.edu.pk" or "y.uk.com" reduce to the
+# name someone actually registered, never to a shared suffix like "com.br".
+_PSL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "public_suffix_list.dat")
+_PSL: Optional[Tuple[Set[str], Set[str], Set[str]]] = None
+
+
+def _psl() -> Tuple[Set[str], Set[str], Set[str]]:
+    global _PSL
+    if _PSL is None:
+        rules, wild, exc = set(), set(), set()
+        with open(_PSL_PATH, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("//"):
+                    continue
+                try:
+                    line = ".".join(l.encode("idna").decode("ascii") if not l.isascii() else l
+                                    for l in line.lower().split("."))
+                except UnicodeError:
+                    continue
+                if line.startswith("!"):
+                    exc.add(line[1:])
+                elif line.startswith("*."):
+                    wild.add(line[2:])
+                else:
+                    rules.add(line)
+        _PSL = (rules, wild, exc)
+    return _PSL
+
+
+def _suffix_len(labels: List[str]) -> int:
+    """Number of trailing labels that form the public suffix (PSL algorithm:
+    the longest matching rule wins, and an exception rule beats everything)."""
+    rules, wild, exc = _psl()
+    best = 1  # implicit "*" rule: an unknown TLD is a one-label suffix
+    for i in range(len(labels)):
+        cand = ".".join(labels[i:])
+        n = len(labels) - i
+        if cand in exc:
+            return n - 1
+        if cand in rules:
+            best = max(best, n)
+        if i + 1 < len(labels) and ".".join(labels[i + 1:]) in wild:
+            best = max(best, n)
+    return best
+
 
 def registered_domain(host: str) -> Optional[str]:
-    """``login.secure.example.co.uk`` -> ``example.co.uk``; None if invalid."""
+    """``login.secure.example.co.uk`` -> ``example.co.uk``; None if invalid
+    or if the host is itself a public suffix (``com.br``)."""
     host = host.strip().strip(".").lower()
     if host.startswith("*."):
         host = host[2:]
@@ -32,9 +74,10 @@ def registered_domain(host: str) -> Optional[str]:
         return None
     if labels[-1].isdigit():
         return None  # bare IPv4
-    if len(labels) >= 3 and ".".join(labels[-2:]) in _MULTI_SUFFIXES:
-        return ".".join(labels[-3:])
-    return ".".join(labels[-2:])
+    n = _suffix_len(labels)
+    if len(labels) <= n:
+        return None
+    return ".".join(labels[-(n + 1):])
 
 
 # Brands most impersonated in crypto / account-takeover phishing, with the
