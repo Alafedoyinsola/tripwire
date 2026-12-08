@@ -221,7 +221,7 @@ SDK path with commit-reveal is what runs there. The chain refuses
 | Validator | uid 0, the owner hotkey, validator permit ✓ |
 | Miner | uid 1, registered by burn (0.966 test TAO) |
 | Live validator round | Pulled 69,708 domains registered on 2026-12-05 from WhoisDS and the three feeds; asked the miner 40 unlisted domains over signed btauth/1 HTTP; all 40 answered |
-| `set_weights` (SDK path, commit-reveal) | Accepted; the encrypted (timelocked) weight commit is stored on chain. The reveal happens automatically some blocks later and had not been confirmed when this was written: the testnet endpoint was down. |
+| `set_weights` (SDK path, commit-reveal) | Accepted as an encrypted (timelocked) commit, then **revealed on chain**: the subnet's weights read back as validator uid 0 → miner uid 1, weight 1.0, with no commits pending. |
 
 Scores start resolving 7 days after the first round, which is when the
 validator begins setting weights from real skill.
